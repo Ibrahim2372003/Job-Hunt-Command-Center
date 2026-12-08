@@ -15,7 +15,7 @@ function isSafeHttpUrl(value) {
   }
 }
 
-export default function ApplicationCard({ application, token, onUnauthorized, onEdit, onDelete, deleting }) {
+export default function ApplicationCard({ application, token, readOnly = false, onUnauthorized, onEdit, onDelete, deleting }) {
   // The AI tools mount on first open (so listing applications doesn't fire a
   // report-status request per card) and then stay mounted while collapsed, so
   // typed bullets, results, and an in-progress report poll are not lost.
@@ -38,12 +38,16 @@ export default function ApplicationCard({ application, token, onUnauthorized, on
           <div className="company">{application.company}</div>
         </div>
         <div className="application-card-actions">
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onEdit(application)}>
-            Edit
-          </button>
-          <button type="button" className="btn btn-danger btn-sm" onClick={() => onDelete(application)} disabled={deleting}>
-            {deleting ? "Deleting..." : "Delete"}
-          </button>
+          {!readOnly && (
+            <>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => onEdit(application)}>
+                Edit
+              </button>
+              <button type="button" className="btn btn-danger btn-sm" onClick={() => onDelete(application)} disabled={deleting}>
+                {deleting ? "Deleting..." : "Delete"}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -69,14 +73,16 @@ export default function ApplicationCard({ application, token, onUnauthorized, on
         </div>
       )}
 
-      <div>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={toggleTools} aria-expanded={open} aria-controls={toolsId}>
-          {open ? "Hide AI tools" : "AI tools"}
-        </button>
-      </div>
+      {!readOnly && (
+        <div>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={toggleTools} aria-expanded={open} aria-controls={toolsId}>
+            {open ? "Hide AI tools" : "AI tools"}
+          </button>
+        </div>
+      )}
 
-      <div id={toolsId} className="ai-tools" hidden={!open}>
-        {everOpened && (
+      <div id={toolsId} className="ai-tools" hidden={!open || readOnly}>
+        {everOpened && !readOnly && (
           <>
             <TailorPanel application={application} token={token} onUnauthorized={onUnauthorized} />
             <ReportPanel application={application} token={token} onUnauthorized={onUnauthorized} />

@@ -2,7 +2,8 @@ import express from "express";
 import { createGeminiClient } from "./gemini.js";
 import { mkdirSync } from "node:fs";
 import { validateApplicationInput, validateSignupInput, validateLoginInput, validateTailorInput } from "./validation.js";
-import { hashPassword, verifyPassword, signToken, requireAuth } from "./auth.js";
+import { hashPassword, verifyPassword, signToken, signSessionToken, requireAuth } from "./auth.js";
+import { createDemoUser, getOrCreateShowcaseUser, deleteDemoUser, createRateLimiter } from "./demo.js";
 import { tailorBullets, TailorOutputError } from "./llm.js";
 import { existsSync } from "node:fs";
 import { createLocalJobClient, regenerateReportFile } from "./reportJob.js";
@@ -110,6 +111,60 @@ res.setHeader(
     } catch (err) {
       console.error("POST /auth/login failed:", err.message);
       return res.status(500).json({ error: "request_failed", message: "Could not log in." });
+    }
+  });
+
+  // --- Demo and guest entry points -------------------------------------
+  //
+  // The public link on a CV lands here, so a visitor should see the
+  // product instead of a sign-in form. Two separate modes:
+  //
+  //   POST /auth/demo   a throwaway account of their own, seeded with
+  //                     sample applications, removed by DELETE /auth/demo
+  //   POST /auth/guest  a read-only token for the shared showcase account
+  //
+  // Neither changes signup or login: those routes below are untouched.
+  const demoLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 30 });
+
+  app.post("/auth/demo", async (req, res) => {
+    if (!demoLimiter.allow(req.ip)) {
+      return res.status(429).json({
+        error: "rate_limited",
+        message: "Too many demo sessions from this address. Please try again later.",
+      });
+    }
+
+    try {
+      const user = await createDemoUser(prisma);
+      const token = signSessionToken(user.id, { demo: true });
+      return res.status(201).json({ token, mode: "demo", user: { id: user.id, email: user.email } });
+    } catch (err) {
+      console.error("POST /auth/demo failed:", err.message);
+      return res.status(500).json({ error: "request_failed", message: "Could not start the demo." });
+    }
+  });
+
+  app.post("/auth/guest", async (req, res) => {
+    try {
+      const showcase = await getOrCreateShowcaseUser(prisma);
+      const token = signSessionToken(showcase.id, { guest: true });
+      return res.json({ token, mode: "guest", user: { id: showcase.id, email: null } });
+    } catch (err) {
+      console.error("POST /auth/guest failed:", err.message);
+      return res.status(500).json({ error: "request_failed", message: "Could not start guest mode." });
+    }
+  });
+
+  // Leaving the demo: the throwaway account and its data go with it.
+  // Behind requireAuth, so a guest token cannot call it, and
+  // deleteDemoUser refuses any account that is not a demo one.
+  app.delete("/auth/demo", requireAuth, async (req, res) => {
+    try {
+      const result = await deleteDemoUser(prisma, req.userId);
+      return res.json(result);
+    } catch (err) {
+      console.error("DELETE /auth/demo failed:", err.message);
+      return res.status(500).json({ error: "request_failed", message: "Could not close the demo session." });
     }
   });
 
