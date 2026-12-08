@@ -17,6 +17,14 @@ model User {
   passwordHash String
   createdAt    DateTime      @default(now())
   applications Application[]
+  // A throwaway account created by "Try the demo": seeded with sample
+  // data, deleted when the visitor leaves. Everything else in the app
+  // treats it as an ordinary user, so the existing per-user ownership
+  // checks keep demo visitors apart from each other.
+  isDemo       Boolean       @default(false)
+  // The single read-only showcase account guests browse. Nobody can log
+  // into it: no password is ever issued for it.
+  isShowcase   Boolean       @default(false)
 }
 
 model Application {

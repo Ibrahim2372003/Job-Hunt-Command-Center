@@ -7,28 +7,53 @@ import EmptyState from "./components/EmptyState.jsx";
 import ErrorMessage from "./components/ErrorMessage.jsx";
 
 const TOKEN_STORAGE_KEY = "jobhunt_token";
+// "user" | "demo" | "guest". Stored next to the token so a reload keeps
+// the banner and the read-only guest view instead of quietly turning a
+// guest session into what looks like a normal empty account.
+const MODE_STORAGE_KEY = "jobhunt_mode";
 
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_STORAGE_KEY));
+  const [mode, setMode] = useState(() => localStorage.getItem(MODE_STORAGE_KEY) || "user");
   const [userEmail, setUserEmail] = useState(null);
 
-  function handleAuthSuccess(newToken, email) {
+  function handleAuthSuccess(newToken, email, nextMode = "user") {
     localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
+    localStorage.setItem(MODE_STORAGE_KEY, nextMode);
     setToken(newToken);
     setUserEmail(email);
+    setMode(nextMode);
   }
 
   function handleLogout() {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(MODE_STORAGE_KEY);
     setToken(null);
     setUserEmail(null);
+    setMode("user");
+  }
+
+  // Leaving the demo deletes the throwaway account on the server (best
+  // effort) and then drops the session locally either way, so a failed
+  // cleanup can never trap a visitor inside the demo.
+  async function handleExitDemo() {
+    if (token) await apiFetch("/auth/demo", { method: "DELETE", token });
+    handleLogout();
   }
 
   if (!token) {
     return <AuthScreen onAuthSuccess={handleAuthSuccess} />;
   }
 
-  return <ApplicationsScreen token={token} userEmail={userEmail} onLogout={handleLogout} />;
+  return (
+    <ApplicationsScreen
+      token={token}
+      mode={mode}
+      userEmail={userEmail}
+      onLogout={handleLogout}
+      onExitDemo={handleExitDemo}
+    />
+  );
 }
 
 function AuthScreen({ onAuthSuccess }) {
@@ -49,7 +74,21 @@ function AuthScreen({ onAuthSuccess }) {
       setErrors(data.messages || [data.message || "Something went wrong."]);
       return;
     }
-    onAuthSuccess(data.token, data.user.email);
+    onAuthSuccess(data.token, data.user.email, "user");
+  }
+
+  // Both entry points hand back a token exactly like login does; the only
+  // difference is the mode the app remembers alongside it.
+  async function startSession(path, nextMode) {
+    setSubmitting(true);
+    setErrors([]);
+    const { ok, status, data } = await apiFetch(path, { method: "POST" });
+    setSubmitting(false);
+    if (!ok) {
+      setErrors(data.messages || [data.message || `Server responded ${status}`]);
+      return;
+    }
+    onAuthSuccess(data.token, data.user?.email ?? null, nextMode);
   }
 
   return (
@@ -92,11 +131,56 @@ function AuthScreen({ onAuthSuccess }) {
           </ul>
         )}
       </form>
+
+      <div className="auth-alt">
+        <div className="auth-alt-label">or look around first</div>
+        <button type="button" className="btn btn-secondary" onClick={() => startSession("/auth/demo", "demo")} disabled={submitting}>
+          Try the demo
+        </button>
+        <p className="auth-alt-note">
+          A sample workspace with six fictional applications. Nothing you do there touches a real account.
+        </p>
+        <button type="button" className="btn btn-secondary" onClick={() => startSession("/auth/guest", "guest")} disabled={submitting}>
+          Continue as guest
+        </button>
+        <p className="auth-alt-note">Read only. Sign up when you want to add your own applications.</p>
+      </div>
     </div>
   );
 }
 
-function ApplicationsScreen({ token, userEmail, onLogout }) {
+function ModeBanner({ mode, onExitDemo }) {
+  if (mode === "demo") {
+    return (
+      <div className="mode-banner mode-banner-demo" role="status">
+        <div>
+          <strong>Demo data</strong>
+          <p>
+            Sample applications for a made-up job hunt. Edits here are yours alone and disappear when you exit the demo.
+          </p>
+        </div>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={onExitDemo}>
+          Exit demo
+        </button>
+      </div>
+    );
+  }
+
+  if (mode === "guest") {
+    return (
+      <div className="mode-banner mode-banner-guest" role="status">
+        <div>
+          <strong>Guest mode — read only</strong>
+          <p>You are browsing a sample workspace. Sign up to track your own applications and use the AI tools.</p>
+        </div>
+      </div>
+    );
+  }
+
+  return null;
+}
+
+function ApplicationsScreen({ token, mode, userEmail, onLogout, onExitDemo }) {
   const [applications, setApplications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -108,6 +192,8 @@ function ApplicationsScreen({ token, userEmail, onLogout }) {
 
   const [deletingId, setDeletingId] = useState(null);
   const [actionError, setActionError] = useState(null);
+
+  const readOnly = mode === "guest";
 
   async function loadApplications() {
     setLoading(true);
@@ -203,22 +289,42 @@ function ApplicationsScreen({ token, userEmail, onLogout }) {
       <div className="page-header">
         <h1>Job Hunt Command Center</h1>
         <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-          {userEmail && <span className="user-email">{userEmail}</span>}
-          <button type="button" className="btn btn-secondary btn-sm" onClick={onLogout}>
-            Log out
-          </button>
+          {mode === "demo" && <span className="user-email">Demo visitor</span>}
+          {mode === "guest" && <span className="user-email">Guest</span>}
+          {mode === "user" && userEmail && <span className="user-email">{userEmail}</span>}
+          {/* In demo mode the banner's own "Exit demo" is the way out, so
+              there is one clear control instead of two. */}
+          {mode !== "demo" && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onLogout}>
+              {mode === "guest" ? "Leave" : "Log out"}
+            </button>
+          )}
         </div>
       </div>
 
-      <ApplicationForm
-        key={formKey}
-        mode={editingApplication ? "edit" : "add"}
-        initialValues={formInitialValues}
-        onSubmit={handleFormSubmit}
-        onCancel={handleCancelEdit}
-        submitting={formSubmitting}
-        errors={formErrors}
-      />
+      <ModeBanner mode={mode} onExitDemo={onExitDemo} />
+
+      {readOnly ? (
+        <div className="card card-padded guest-cta">
+          <p>
+            <strong>This is a read-only guest view.</strong> Create a free account to add your own applications, tailor a
+            resume to a job post and generate a PDF report.
+          </p>
+          <button type="button" className="btn btn-primary" onClick={onLogout}>
+            Create a free account
+          </button>
+        </div>
+      ) : (
+        <ApplicationForm
+          key={formKey}
+          mode={editingApplication ? "edit" : "add"}
+          initialValues={formInitialValues}
+          onSubmit={handleFormSubmit}
+          onCancel={handleCancelEdit}
+          submitting={formSubmitting}
+          errors={formErrors}
+        />
+      )}
 
       <h2 className="section-title">Applications</h2>
 
@@ -237,6 +343,7 @@ function ApplicationsScreen({ token, userEmail, onLogout }) {
               key={application.id}
               application={application}
               token={token}
+              readOnly={readOnly}
               onUnauthorized={onLogout}
               onEdit={handleEditClick}
               onDelete={handleDelete}
